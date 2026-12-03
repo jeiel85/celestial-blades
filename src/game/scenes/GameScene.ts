@@ -347,9 +347,9 @@ export class GameScene extends Phaser.Scene implements IGameWorld {
     // 이 아래 게임 진행은 배속이 적용된 시간으로 돈다(물리는 stepPhysics, 타이머는 applyTimeFactor가 맞춘다).
     const wdt = dt * this.timeFactor;
 
-    // 클리어 패널: 4초 자동 진행 + 공격키 스킵
+    // 클리어 패널: 4초 자동 진행 + 공격키 스킵. 기체는 움직이기만 한다(필살기를 쓰면 하나를 버리고 컷인이 패널을 가린다).
     if (this.clearShown) {
-      this.player.update(dt, this.inputSys);
+      this.player.update(dt, this.inputSys, false);
       this.parallax.update(dt);
       this.scoreSys.update(dt);
       this.refreshHud();
@@ -435,6 +435,9 @@ export class GameScene extends Phaser.Scene implements IGameWorld {
   }
 
   spawnEnemyBullet(x: number, y: number, angle: number, speed: number, tex: string, tint: number, scale?: number, damage?: number): void {
+    // 격추 뒤(게임 오버 대기·컨티뉴 화면)에는 쏘지 않는다. 보스 공격의 지연 호출(레이저·조각탄)이 그 사이에 탄을 만들면
+    // 컨티뉴 화면 뒤로 탄이 날아다닌다.
+    if (this.gameOverPending) return;
     const b = this.allocBullet(this.enemyBullets, this.enemyBulletGroup, MAX_ENEMY_BULLETS, tex, ENEMY_BULLET_DEPTH);
     if (!b) return;
     b.fire(x, y, Math.cos(angle) * speed, Math.sin(angle) * speed, 'enemy', tex, {
@@ -451,7 +454,17 @@ export class GameScene extends Phaser.Scene implements IGameWorld {
         return;
       }
     }
-    if (this.items.length >= MAX_ITEMS) return;
+    if (this.items.length >= MAX_ITEMS) {
+      // 풀이 다 찼으면 금화(점수)는 버리고, P·B·L(격추 때 흘린 파워·필살기, 목숨)은 가장 오래된 금화 자리를 빌려 낸다.
+      // 그냥 버리면 흘린 것을 되찾을 기회가 말없이 사라진다.
+      if (type === 'G') return;
+      let oldest: Item | null = null;
+      for (const item of this.items) {
+        if (item.active && item.kind === 'G' && (!oldest || item.ageMs > oldest.ageMs)) oldest = item;
+      }
+      oldest?.spawn(type, x, y, scatter);
+      return;
+    }
     const item = new Item(this, this);
     this.items.push(item);
     this.itemGroup.add(item);
@@ -770,7 +783,7 @@ export class GameScene extends Phaser.Scene implements IGameWorld {
 
   private onPlayerBulletHitEnemy(bullet: Bullet, enemy: Enemy): void {
     if (!bullet.active || !enemy.active) return;
-    if (!bullet.registerHit(enemy)) return;
+    if (!bullet.registerHit(enemy.hitKey)) return;
     enemy.takeDamage(bullet.damage, bullet.x);
     if (bullet.clearsBullets) this.clearEnemyBulletsNear(bullet.x, bullet.y, 90);
     if (bullet.consumeHit()) bullet.kill();

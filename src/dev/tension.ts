@@ -57,6 +57,8 @@ export interface TensionResult {
   boss?: SegmentStats;
   /** 처치한 잡몹 가운데 한 발도 쏘지 못한 비율(%) */
   silentKillPct: number;
+  /** 동시 잡몹 상한에 닿아 나오지 못한(설계한 웨이브에서 빠진) 잡몹 수 */
+  capDrops: number;
 }
 
 /** 계측용으로 덧붙이는 필드 */
@@ -98,6 +100,7 @@ interface LooseGameScene extends Phaser.Scene {
   bossState: string;
   bossId: string;
   clearShown: boolean;
+  spawner: { droppedAtCap: number };
   spawnEnemyBullet(...args: unknown[]): void;
 }
 
@@ -183,6 +186,10 @@ export async function runTension(game: Phaser.Game, runs: TensionRun[]): Promise
   const eproto = Enemy.prototype as unknown as EnemyProto;
   const bproto = Bullet.prototype as unknown as BulletProto;
   const orig = { spawn: eproto.spawn, update: eproto.update, die: eproto.die, fire: bproto.fire };
+  // 감쌀 함수가 리팩터로 이름이 바뀌거나 사라지면 조용히 0을 내지 말고 멈춘다(거짓 수치 방지).
+  for (const [name, fn] of Object.entries(orig)) {
+    if (typeof fn !== 'function') throw new Error(`측정 도구가 감쌀 함수를 찾지 못했습니다: ${name === 'fire' ? 'Bullet' : 'Enemy'}.${name}`);
+  }
   eproto.spawn = function (this: TrackedEnemy, ...args: unknown[]) {
     orig.spawn.apply(this, args);
     this.__life = { fired: false };
@@ -231,6 +238,10 @@ export async function runTension(game: Phaser.Game, runs: TensionRun[]): Promise
       const inp = fakeInput();
       gs.inputSys = inp;
 
+      if (typeof gs.spawnEnemyBullet !== 'function') throw new Error('측정 도구가 감쌀 함수를 찾지 못했습니다: GameScene.spawnEnemyBullet');
+      if (!Array.isArray(gs.enemyBullets) || !gs.enemyBulletGroup || typeof gs.spawner?.droppedAtCap !== 'number') {
+        throw new Error('측정 도구가 읽을 필드를 찾지 못했습니다: GameScene.enemyBullets·enemyBulletGroup·spawner.droppedAtCap');
+      }
       // 잡몹이 쏜 탄: 씬 인스턴스의 spawnEnemyBullet을 감싼다(Enemy가 this.world.spawnEnemyBullet로 부른다)
       const origShoot = gs.spawnEnemyBullet;
       gs.spawnEnemyBullet = (...args: unknown[]) => {
@@ -325,6 +336,7 @@ export async function runTension(game: Phaser.Game, runs: TensionRun[]): Promise
         midboss: stats(seg.midboss),
         boss: stats(seg.boss),
         silentKillPct: killed > 0 ? Math.round((silent / killed) * 100) : 0,
+        capDrops: gs.spawner.droppedAtCap,
       });
     }
   } finally {

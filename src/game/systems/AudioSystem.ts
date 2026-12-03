@@ -1,8 +1,9 @@
 /**
  * 순수 Web Audio API 합성 오디오 시스템.
  * 외부 음원 파일 없이 사인/노이즈/스윕으로 효과음과 BGM을 만든다.
- * AudioContext는 첫 사용자 입력(resume())에서 활성화하고,
- * 어떤 실패에서도 예외를 던지지 않고 무음으로 동작한다.
+ * AudioContext는 페이지에 하나만 만들어 장면들이 같이 쓰고(장면마다 버스만 따로), 첫 사용자 입력(resume())에서
+ * 활성화한다. 탭이 숨겨지면 멈췄다가 돌아오면 이어 재생한다. 어떤 실패에서도 예외를 던지지 않고 무음으로 동작한다.
+ * 모든 소리는 마지막에 리미터를 지나 효과음이 한꺼번에 겹쳐도 찌그러지지 않는다.
  *
  * BGM은 오디오 시계 기준으로 조금 앞(LOOKAHEAD_SEC)까지 음을 미리 예약한다(타이머가 흔들려도 박이 흔들리지 않게).
  * 같은 예약 함수로 OfflineAudioContext에 렌더할 수 있어 개발 도구(src/dev/music.ts)가 곡을 WAV로 뽑아 확인한다.
@@ -72,10 +73,77 @@ function scaleFreq(semitone: number): number {
   return BASE_FREQ * Math.pow(2, semitone / 12);
 }
 
+/**
+ * 출력 리미터(DynamicsCompressorNode): 이 크기(dBFS)를 넘는 부분만 1/LIMIT_RATIO로 눌러, 폭발음 여러 개와
+ * 음악 최고값이 겹쳐 1을 넘어도 찌그러지지 않게 한다. 그 아래 소리는 크기가 그대로다(아래 보정 참고).
+ */
+const LIMIT_THRESHOLD_DB = -3;
+const LIMIT_RATIO = 20;
+
+/** 실시간 재생 컨텍스트. 페이지에 하나만 두고 모든 장면의 AudioSystem이 같이 쓴다(장면 전환마다 만들고 닫지 않게). */
+let sharedLive: AudioContext | null = null;
+/** 탭이 숨겨져 우리가 멈춘 상태(돌아오면 다시 재생) */
+let suspendedByHide = false;
+let watchingVisibility = false;
+/** 컨텍스트마다 하나: 모든 AudioSystem의 마스터가 모이는 마지막 단(리미터 → 출력) */
+const outputs = new WeakMap<BaseAudioContext, AudioNode>();
+
+function sharedLiveContext(): AudioContext | null {
+  if (sharedLive && sharedLive.state !== 'closed') return sharedLive;
+  const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+  if (!AC) return null;
+  sharedLive = new AC();
+  suspendedByHide = false;
+  watchVisibility();
+  return sharedLive;
+}
+
+/**
+ * 탭이 숨겨지면 컨텍스트를 멈춘다. 숨겨진 탭은 예약 타이머가 1초 넘게 늘어져 박이 띄엄띄엄 끊기고,
+ * 게임 루프(Phaser)도 멈추기 때문이다. 오디오 시계가 같이 멈추므로 돌아오면 예약하던 자리에서 이어진다.
+ */
+function watchVisibility(): void {
+  if (watchingVisibility || typeof document === 'undefined') return;
+  watchingVisibility = true;
+  document.addEventListener('visibilitychange', () => {
+    const ctx = sharedLive;
+    if (!ctx || ctx.state === 'closed') return;
+    if (document.hidden) {
+      if (ctx.state !== 'running') return;
+      suspendedByHide = true;
+      ctx.suspend().catch(() => undefined);
+    } else if (suspendedByHide) {
+      suspendedByHide = false;
+      ctx.resume().catch(() => undefined);
+    }
+  });
+}
+
+/** ctx의 마지막 단(리미터). 처음 부를 때 만든다. */
+function outputOf(ctx: BaseAudioContext): AudioNode {
+  const existing = outputs.get(ctx);
+  if (existing) return existing;
+  const limiter = ctx.createDynamicsCompressor();
+  limiter.threshold.value = LIMIT_THRESHOLD_DB;
+  limiter.knee.value = 0;
+  limiter.ratio.value = LIMIT_RATIO;
+  limiter.attack.value = 0.002;
+  limiter.release.value = 0.15;
+  // Web Audio 압축기는 0dBFS 입력이 0dBFS로 나오도록 자동 보정 이득((1/전 범위 이득)^0.6)을 더한다.
+  // 그대로 두면 문턱 아래 소리까지 약 1.7dB 커지므로 같은 만큼 되돌려 문턱 아래는 크기가 변하지 않게 한다.
+  const fullRangeGain = Math.pow(10, (LIMIT_THRESHOLD_DB - LIMIT_THRESHOLD_DB / LIMIT_RATIO) / 20);
+  const trim = ctx.createGain();
+  trim.gain.value = Math.pow(fullRangeGain, 0.6);
+  limiter.connect(trim);
+  trim.connect(ctx.destination);
+  outputs.set(ctx, limiter);
+  return limiter;
+}
+
 export class AudioSystem {
   /** 소리를 만드는 컨텍스트(실시간 또는 오프라인 렌더) */
   private ctx: BaseAudioContext | null = null;
-  /** 실시간 재생일 때만: resume·close 대상 */
+  /** 실시간 재생일 때만: resume 대상(공용 컨텍스트, 닫지 않는다) */
   private live: AudioContext | null = null;
   private master: GainNode | null = null;
   private sfxBus: GainNode | null = null;
@@ -97,19 +165,23 @@ export class AudioSystem {
   private targetIntensity: MusicIntensity = 0;
   private readonly lastSfxAt: Partial<Record<SfxName, number>> = {};
 
-  /** AudioContext 생성 + 첫 사용자 제스처에서 resume. 실패해도 무음. */
+  /** 공용 AudioContext에 이 장면의 버스를 붙이고, 첫 사용자 제스처에서 resume. 실패해도 무음. */
   resume(): void {
     try {
       if (!this.ctx) {
-        const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-        if (!AC) return;
-        const live = new AC();
+        const live = sharedLiveContext();
+        if (!live) return;
         this.live = live;
         this.attach(live);
       }
       if (this.live && this.live.state === 'suspended') {
-        // 장면이 빨리 바뀌어 dispose()가 먼저 닫으면 거부되므로 삼킨다(무음 동작 원칙).
-        this.live.resume().catch(() => undefined);
+        if (document.hidden) {
+          // 숨겨진 탭에서는 깨우지 않고, 돌아올 때 visibilitychange가 깨운다.
+          suspendedByHide = true;
+        } else {
+          // 거부(제스처 전 등)는 삼킨다(무음 동작 원칙). 다음 입력의 resume()에서 다시 시도한다.
+          this.live.resume().catch(() => undefined);
+        }
       }
     } catch {
       this.ctx = null;
@@ -125,7 +197,7 @@ export class AudioSystem {
     this.musicBus = ctx.createGain();
     this.sfxBus.connect(this.master);
     this.musicBus.connect(this.master);
-    this.master.connect(ctx.destination);
+    this.master.connect(outputOf(ctx));
     const len = ctx.sampleRate;
     this.noiseBuf = ctx.createBuffer(1, len, ctx.sampleRate);
     const data = this.noiseBuf.getChannelData(0);
@@ -241,10 +313,12 @@ export class AudioSystem {
     this.targetIntensity = level;
   }
 
+  /** 이 장면의 소리를 끊는다. 공용 컨텍스트는 닫지 않고 다음 장면이 그대로 쓴다. */
   dispose(): void {
     this.stopMusic();
     try {
-      this.live?.close().catch(() => undefined);
+      // 미리 예약해 둔 음(최대 LOOKAHEAD_SEC)과 울리던 효과음이 다음 장면에 새지 않게 버스째 떼어 낸다.
+      this.master?.disconnect();
     } catch {
       // 무시
     }

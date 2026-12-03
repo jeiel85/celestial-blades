@@ -41,6 +41,8 @@ for (const r of JSON.parse(out)) {
       '스침/초': s.grazePerSec,
       '닿은 탄/분': s.hitsPerMin,
       '침묵 처치%': key === 'road' ? r.silentKillPct : '',
+      // 동시 잡몹 상한(64)에 닿아 나오지 못한 잡몹(스테이지 전체)
+      '상한 탈락': key === 'road' ? r.capDrops : '',
       클리어: key === 'boss' ? (r.cleared ? 'O' : 'X') : '',
     });
   }

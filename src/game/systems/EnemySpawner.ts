@@ -1,5 +1,6 @@
 import { HEIGHT, WIDTH } from '../GameConfig';
 import type { EnemyEntry, IGameWorld } from '../GameConfig';
+import { ARM_MARGIN } from '../entities/Enemy';
 import type { EnemySpawnArgs } from '../entities/Enemy';
 import type { FlowAction, GroupPattern, StageDef, WaveAction, WaveSpawnOpts } from '../data/stages';
 
@@ -37,6 +38,8 @@ export class EnemySpawner {
   private suspended = false;
   private readonly events: StageDef['waves'];
   private pending: PendingSpawn[] = [];
+  /** 동시 잡몹 상한(MAX_ACTIVE)에 닿아 나오지 못한 잡몹 수(측정 도구가 읽는다) */
+  droppedAtCap = 0;
 
   constructor(
     private readonly scene: Phaser.Scene,
@@ -158,6 +161,7 @@ export class EnemySpawner {
   /** delayMs 뒤에 잡몹을 낸다. 가장자리 등장이면 그 앞에 경고선 시간(ENTRY_WARN_MS)을 더 둔다. */
   private queueSpawn(typeId: string, x: number, y: number, opts: EnemySpawnArgs | undefined, delayMs: number): void {
     const edge = opts?.entry !== undefined && opts.entry !== 'right';
+    if (import.meta.env.DEV && edge) this.checkEntryTarget(typeId, x, y, opts?.entry);
     if (!edge && delayMs <= 0) {
       this.spawnNow(typeId, x, y, opts);
       return;
@@ -186,8 +190,23 @@ export class EnemySpawner {
   }
 
   private spawnNow(typeId: string, x: number, y: number, opts?: EnemySpawnArgs): void {
-    if (this.world.getActiveEnemyCount() >= MAX_ACTIVE) return;
+    if (this.world.getActiveEnemyCount() >= MAX_ACTIVE) {
+      this.droppedAtCap += 1;
+      return;
+    }
     this.world.spawnEnemy(typeId, x, y, opts);
+  }
+
+  /**
+   * 개발 빌드 전용 데이터 검사: 가장자리 등장의 도착점이 화면 안쪽(ARM_MARGIN) 밖이면 그 잡몹은 '들어왔다'고
+   * 보지 못해 끝내 쏘지 않는다. 스테이지 데이터 실수가 조용히 쏘지 않는 적이 되지 않게 콘솔에 알린다.
+   */
+  private checkEntryTarget(typeId: string, x: number, y: number, entry: EnemyEntry | undefined): void {
+    if (x >= ARM_MARGIN && x <= WIDTH - ARM_MARGIN && y >= ARM_MARGIN && y <= HEIGHT - ARM_MARGIN) return;
+    console.warn(
+      `[stages] ${this.stage.nameKor} ${(this.elapsed / 1000).toFixed(1)}초: ${typeId}(entry ${entry})의 도착점 (${x}, ${y})이 ` +
+        `화면 안쪽 ${ARM_MARGIN}px 밖이라 쏘지 않습니다.`,
+    );
   }
 
   /** 가장자리에서 도착점까지 들어올 길을 깜빡이는 선으로 보인다(레이저 경고보다 가늘고 주황). */

@@ -386,19 +386,69 @@ export class TitleScene extends Phaser.Scene {
 
   // -- Settings -----------------------------------------------------------------
 
-  private settingsRows(): Array<{ label: string; value: string; help?: string }> {
+  /**
+   * 설정 화면의 줄: 이름·값·도움말과 ←→(터치는 값 누르기)로 바꾸는 함수를 함께 둔다.
+   * 줄 번호로 따로 분기하지 않으므로 줄을 끼워 넣거나 순서를 바꿔도 조절이 어긋나지 않는다.
+   */
+  private settingsRows(): Array<{ label: string; value: string; help?: string; adjust: (dir: -1 | 1) => void }> {
     const s = this.save.settings;
     const onOff = (v: boolean): string => (v ? 'ON' : 'OFF');
+    const step = (v: number, dir: -1 | 1): number => Math.min(1, Math.max(0, Math.round((v + dir * 0.1) * 10) / 10));
     return [
-      { label: 'Master Volume', value: `${Math.round(s.masterVol * 100)}` },
-      { label: 'SFX Volume', value: `${Math.round(s.sfxVol * 100)}` },
-      { label: 'Music Volume', value: `${Math.round(s.musicVol * 100)}` },
-      { label: 'Screen Shake', value: onOff(s.shake) },
-      { label: 'Difficulty', value: s.difficulty },
-      { label: 'Fullscreen', value: onOff(this.scale.isFullscreen) },
-      { label: 'Auto Shot · 자동 공격', value: onOff(s.autoShot), help: ASSIST_HELP.shot },
-      { label: 'Auto Bomb · 자동 필살기', value: onOff(s.autoBomb), help: ASSIST_HELP.bomb },
-      { label: 'Auto Dodge · 자동 회피', value: onOff(s.autoDodge), help: ASSIST_HELP.dodge },
+      {
+        label: 'Master Volume',
+        value: `${Math.round(s.masterVol * 100)}`,
+        adjust: (dir) => this.audio.setMasterVolume(this.save.updateSettings({ masterVol: step(s.masterVol, dir) }).settings.masterVol),
+      },
+      {
+        label: 'SFX Volume',
+        value: `${Math.round(s.sfxVol * 100)}`,
+        adjust: (dir) => this.audio.setSfxVolume(this.save.updateSettings({ sfxVol: step(s.sfxVol, dir) }).settings.sfxVol),
+      },
+      {
+        label: 'Music Volume',
+        value: `${Math.round(s.musicVol * 100)}`,
+        adjust: (dir) => this.audio.setMusicVolume(this.save.updateSettings({ musicVol: step(s.musicVol, dir) }).settings.musicVol),
+      },
+      { label: 'Screen Shake', value: onOff(s.shake), adjust: () => this.save.updateSettings({ shake: !s.shake }) },
+      {
+        label: 'Difficulty',
+        value: s.difficulty,
+        adjust: (dir) => {
+          const order: Difficulty[] = DIFFICULTIES;
+          const next = order[(order.indexOf(s.difficulty) + (dir > 0 ? 1 : order.length - 1)) % order.length];
+          this.save.updateSettings({ difficulty: next });
+        },
+      },
+      {
+        label: 'Fullscreen',
+        value: onOff(this.scale.isFullscreen),
+        adjust: () => {
+          try {
+            this.scale.toggleFullscreen();
+          } catch {
+            this.settingsNote = '이 브라우저에서는 전체화면을 쓸 수 없어요';
+          }
+        },
+      },
+      {
+        label: 'Auto Shot · 자동 공격',
+        value: onOff(s.autoShot),
+        help: ASSIST_HELP.shot,
+        adjust: () => this.save.updateSettings({ autoShot: !s.autoShot }),
+      },
+      {
+        label: 'Auto Bomb · 자동 필살기',
+        value: onOff(s.autoBomb),
+        help: ASSIST_HELP.bomb,
+        adjust: () => this.save.updateSettings({ autoBomb: !s.autoBomb }),
+      },
+      {
+        label: 'Auto Dodge · 자동 회피',
+        value: onOff(s.autoDodge),
+        help: ASSIST_HELP.dodge,
+        adjust: () => this.save.updateSettings({ autoDodge: !s.autoDodge }),
+      },
     ];
   }
 
@@ -497,56 +547,7 @@ export class TitleScene extends Phaser.Scene {
   }
 
   private adjustSetting(dir: -1 | 1): void {
-    const s = this.save.settings;
-    const step = 0.1;
-    const clamp01 = (v: number): number => Math.min(1, Math.max(0, Math.round(v * 10) / 10));
-    switch (this.settingsIndex) {
-      case 0: {
-        const v = clamp01(s.masterVol + dir * step);
-        this.save.updateSettings({ masterVol: v });
-        this.audio.setMasterVolume(v);
-        break;
-      }
-      case 1: {
-        const v = clamp01(s.sfxVol + dir * step);
-        this.save.updateSettings({ sfxVol: v });
-        this.audio.setSfxVolume(v);
-        break;
-      }
-      case 2: {
-        const v = clamp01(s.musicVol + dir * step);
-        this.save.updateSettings({ musicVol: v });
-        this.audio.setMusicVolume(v);
-        break;
-      }
-      case 3:
-        this.save.updateSettings({ shake: !s.shake });
-        break;
-      case 4: {
-        const order: Difficulty[] = DIFFICULTIES;
-        const next = order[(order.indexOf(s.difficulty) + (dir > 0 ? 1 : order.length - 1)) % order.length];
-        this.save.updateSettings({ difficulty: next });
-        break;
-      }
-      case 5:
-        try {
-          this.scale.toggleFullscreen();
-        } catch {
-          this.settingsNote = '이 브라우저에서는 전체화면을 쓸 수 없어요';
-        }
-        break;
-      case 6:
-        this.save.updateSettings({ autoShot: !s.autoShot });
-        break;
-      case 7:
-        this.save.updateSettings({ autoBomb: !s.autoBomb });
-        break;
-      case 8:
-        this.save.updateSettings({ autoDodge: !s.autoDodge });
-        break;
-      default:
-        break;
-    }
+    this.settingsRows()[this.settingsIndex]?.adjust(dir);
     this.audio.playSfx('menu');
     this.refreshSettings();
   }
