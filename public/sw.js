@@ -21,11 +21,28 @@ const PRECACHE_URLS = [
   './icons/icon-512.png'
 ];
 
+// 프리캐시는 한 장만 실패해도 설치 전체가 실패하므로, 받지 못한 것만 잠시 뒤 다시 받는다(차례로 최대 세 번).
+// 배포 직후 GitHub Pages가 한 장에 일시 오류(HTTP 503)를 내는 일이 있는데, 곧바로 다시 받으면 대개 받아진다.
+// 끝내 받지 못하면 예전처럼 설치를 실패시킨다(이전 서비스워커와 캐시가 그대로 남고 다음 방문에 다시 설치한다).
+const PRECACHE_RETRY_DELAYS_MS = [500, 1500, 3000];
+
+async function precacheOne(cache, url) {
+  for (let attempt = 0; ; attempt += 1) {
+    try {
+      await cache.add(url);
+      return;
+    } catch (err) {
+      if (attempt >= PRECACHE_RETRY_DELAYS_MS.length) throw err;
+      await new Promise((resolve) => setTimeout(resolve, PRECACHE_RETRY_DELAYS_MS[attempt]));
+    }
+  }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(
     caches
       .open(CACHE_NAME)
-      .then((cache) => cache.addAll(PRECACHE_URLS))
+      .then((cache) => Promise.all(PRECACHE_URLS.map((url) => precacheOne(cache, url))))
       .then(() => self.skipWaiting())
   );
 });

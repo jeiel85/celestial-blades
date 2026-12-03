@@ -18,7 +18,7 @@ const DESPAWN_MARGIN = 120;
 /** 위·아래·뒤에서 도착점까지 날아 들어오는 시간 (ms, 게임 시간) */
 const ENTRY_MS: Record<Exclude<EnemyEntry, 'right'>, number> = { top: 1000, bottom: 1000, back: 1600 };
 /** 이만큼 화면 안쪽에 들어와야 '들어왔다'고 보고 첫 발 시점을 맞춘다 (px) */
-const ARM_MARGIN = 16;
+export const ARM_MARGIN = 16;
 
 /**
  * 풀링되는 적 엔티티 (Arcade Image).
@@ -27,6 +27,11 @@ const ARM_MARGIN = 16;
  */
 export class Enemy extends Phaser.Physics.Arcade.Image implements EnemyAgent {
   typeId = 'small';
+  /**
+   * 탄이 맞힌 대상을 기억할 때 쓰는 이 삶의 식별자(Bullet.registerHit). 풀에서 다시 나올 때마다 새로 만든다.
+   * 객체 자체를 쓰면 관통 화살이 날아가는 동안 죽고 다시 나온 적을 이미 맞힌 적으로 보고 지나친다.
+   */
+  hitKey: object = {};
 
   private readonly aura: Phaser.GameObjects.Image;
   private maxHp = 3;
@@ -81,6 +86,7 @@ export class Enemy extends Phaser.Physics.Arcade.Image implements EnemyAgent {
   }
 
   spawn(typeId: string, x: number, y: number, opts?: EnemySpawnArgs): void {
+    this.hitKey = {};
     const def = ENEMY_TYPES[typeId] ?? ENEMY_TYPES.small;
     this.def = def;
     this.typeId = ENEMY_TYPES[typeId] !== undefined ? typeId : 'small';

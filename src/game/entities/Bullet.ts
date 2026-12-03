@@ -127,6 +127,7 @@ export class Bullet extends Phaser.Physics.Arcade.Image {
    * - distinct 탄: 같은 대상은 한 번만.
    * - 그 밖의 탄: 같은 대상을 다시 맞히려면 PIERCE_REHIT_MS가 지나야 한다. 관통을 다 써서
    *   마지막 한 번만 남은 탄도 같다(바로 다음 프레임에 또 맞지 않게). 처음 맞히는 대상은 항상 true.
+   * target은 대상의 한 삶을 가리키는 키다: 잡몹은 풀에서 재사용되므로 Enemy.hitKey(스폰마다 새로 만듦)를 넘긴다.
    */
   registerHit(target: object): boolean {
     if (this.distinct) {

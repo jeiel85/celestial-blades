@@ -123,21 +123,37 @@ function sanitizeStory(raw: unknown): StoryProgress {
 
 export class SaveSystem {
   private data: SaveData;
+  /** 마지막 저장이 실패해 메모리에만 있는 변경이 있다(사설 모드·용량 초과 등) */
+  private unsaved = false;
 
   constructor() {
     this.data = this.load();
   }
 
   load(): SaveData {
+    return this.readStored() ?? fresh();
+  }
+
+  /** 저장된 값. 저장된 것이 없거나 읽지 못하면(사설 모드 등) null */
+  private readStored(): SaveData | null {
     try {
       const raw = localStorage.getItem(SAVE_KEY);
-      if (!raw) {
-        return fresh();
-      }
+      if (!raw) return null;
       return sanitize(JSON.parse(raw) as unknown);
     } catch {
-      return fresh();
+      return null;
     }
+  }
+
+  /**
+   * 고치기 직전에 저장된 최신 값을 다시 읽는다. 장면마다 따로 만든 인스턴스가 있어서, 오래된 인스턴스가
+   * 메모리의 옛 사본을 통째로 쓰면 그 사이 다른 장면이 바꾼 설정·해금을 되돌리기 때문이다.
+   * 읽지 못하거나 이 인스턴스의 마지막 저장이 실패했으면(메모리가 저장된 값보다 앞섬) 메모리 값으로 계속한다.
+   */
+  private refresh(): void {
+    if (this.unsaved) return;
+    const stored = this.readStored();
+    if (stored) this.data = stored;
   }
 
   /** 현재 데이터의 방어적 복사본 */
@@ -152,6 +168,7 @@ export class SaveSystem {
   /** 스토리 장을 봤다고 기록(다시보기 해금) */
   markChapterSeen(chapter: number): void {
     if (!Number.isInteger(chapter) || chapter < 0 || chapter >= STORY.length) return;
+    this.refresh();
     if (this.data.story.chapters.includes(chapter)) return;
     this.data = copy(this.data);
     this.data.story.chapters = [...this.data.story.chapters, chapter].sort((a, b) => a - b);
@@ -160,6 +177,7 @@ export class SaveSystem {
 
   /** 캐릭터 엔딩을 봤다고 기록(다시보기 해금) */
   markEndingSeen(id: CharacterId): void {
+    this.refresh();
     if (this.data.story.endings.includes(id)) return;
     this.data = copy(this.data);
     this.data.story.endings = [...this.data.story.endings, id];
@@ -173,6 +191,7 @@ export class SaveSystem {
 
   /** 비밀 커맨드 입력 기록 */
   unlockHiddenPilots(): void {
+    this.refresh();
     if (this.data.secretPilots) return;
     this.data = { ...copy(this.data), secretPilots: true };
     this.save();
@@ -184,6 +203,7 @@ export class SaveSystem {
   }
 
   markAssistNoticeSeen(): void {
+    this.refresh();
     if (this.data.assistNotice) return;
     this.data = { ...copy(this.data), assistNotice: true };
     this.save();
@@ -206,13 +226,16 @@ export class SaveSystem {
   save(): void {
     try {
       localStorage.setItem(SAVE_KEY, JSON.stringify(this.data));
+      this.unsaved = false;
     } catch {
       // 저장 실패(사설 모드 등)는 무시하고 메모리 값으로 계속 플레이
+      this.unsaved = true;
     }
   }
 
   /** 설정 일부만 갱신하고 즉시 저장 */
   updateSettings(patch: Partial<SaveSettings>): SaveData {
+    this.refresh();
     const next: SaveSettings = { ...this.data.settings };
     if (patch.masterVol !== undefined) next.masterVol = clamp01(patch.masterVol);
     if (patch.sfxVol !== undefined) next.sfxVol = clamp01(patch.sfxVol);
@@ -230,6 +253,7 @@ export class SaveSystem {
 
   /** 점수가 최고기록을 넘으면 갱신+저장하고 true 반환 */
   submitScore(score: number): boolean {
+    this.refresh();
     const s = Math.floor(score);
     if (!Number.isFinite(s) || s <= this.data.hiscore) return false;
     this.data = { ...copy(this.data), hiscore: s };

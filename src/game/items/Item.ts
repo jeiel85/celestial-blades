@@ -64,6 +64,11 @@ export class Item extends Phaser.Physics.Arcade.Image {
     }
   }
 
+  /** 나온 뒤 흐른 게임 시간(ms) */
+  get ageMs(): number {
+    return this.age;
+  }
+
   spawn(kind: ItemType, x: number, y: number, scatter = false): void {
     this.kind = kind;
     this.age = 0;

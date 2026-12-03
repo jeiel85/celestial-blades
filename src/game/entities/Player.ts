@@ -276,7 +276,8 @@ export class Player {
   }
 
   // -- 메인 업데이트 ----------------------------------------------------------
-  update(dtMs: number, input: InputSystem): void {
+  /** canBomb=false면 필살기 입력을 받지 않는다(스테이지 클리어 패널처럼 움직이기만 하는 동안). */
+  update(dtMs: number, input: InputSystem, canBomb = true): void {
     if (!this.alive) return;
     const dt = dtMs / 1000;
     const def = this.def;
@@ -333,7 +334,7 @@ export class Player {
     this.core.setRotation(this.core.rotation + dt * 2.5);
 
     // 필살기 입력
-    if (input.bombJustPressed) {
+    if (canBomb && input.bombJustPressed) {
       this.tryBomb();
     }
 
